@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>マインスイーパー 3段 (9x9 / 16x16 / 30x16)</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  .cell{width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;font-weight:bold;font-size:14px;border:1px solid #4b5563;user-select:none;cursor:pointer;background:#9ca3af;}
+  .cell.open{background:#d1d5db;cursor:default;border:1px solid #9ca3af;}
+  .cell.flag{background:#fbbf24;}
+  .cell.mine{background:#ef4444;color:#fff;}
+  .c1{color:#1d4ed8} .c2{color:#15803d} .c3{color:#b91c1c} .c4{color:#6b21a8}
+  .c5{color:#7c2d12} .c6{color:#0e7490} .c7{color:#000} .c8{color:#374151}
+  .board{display:inline-block;line-height:0;background:#374151;padding:4px;border-radius:6px;}
+  .row{white-space:nowrap;display:block;line-height:0;}
+  .cell-small{width:22px;height:22px;font-size:12px;}
+</style>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen">
+<div class="max-w-6xl mx-auto p-4">
+  <header class="mb-4">
+    <h1 class="text-2xl font-bold">マインスイーパー 3 段</h1>
+    <p class="text-sm text-slate-400">9x9 / 16x16 / 30x16 ・ 左クリック=開く / 右クリック=旗 / BFS 自動展開 ・ 記録 50 戦 + ランキング 上位 10 件</p>
+  </header>
+
+  <section class="mb-4 flex flex-wrap gap-2 items-center">
+    <label class="text-sm">難易度:</label>
+    <button data-diff="easy" class="diff-btn px-3 py-1 bg-blue-600 hover:bg-blue-500 rounded text-sm">初級 9x9 / 10</button>
+    <button data-diff="medium" class="diff-btn px-3 py-1 bg-slate-700 hover:bg-slate-600 rounded text-sm">中級 16x16 / 40</button>
+    <button data-diff="hard" class="diff-btn px-3 py-1 bg-slate-700 hover:bg-slate-600 rounded text-sm">上級 30x16 / 99</button>
+    <button id="newGame" class="ml-4 px-3 py-1 bg-emerald-600 hover:bg-emerald-500 rounded text-sm">新規ゲーム</button>
+  </section>
+
+  <section class="mb-4 grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
+    <div class="bg-slate-800 p-3 rounded">爆弾残: <span id="mineCount" class="text-yellow-400 font-bold">0</span></div>
+    <div class="bg-slate-800 p-3 rounded">旗数: <span id="flagCount" class="text-orange-400 font-bold">0</span></div>
+    <div class="bg-slate-800 p-3 rounded">経過: <span id="timer" class="text-green-400 font-bold">0</span> 秒</div>
+    <div class="bg-slate-800 p-3 rounded">状態: <span id="status" class="font-bold">PLAY</span></div>
+  </section>
+
+  <section class="mb-6 overflow-auto bg-slate-800 p-3 rounded">
+    <div id="board" class="board"></div>
+  </section>
+
+  <section class="grid md:grid-cols-2 gap-4">
+    <div class="bg-slate-800 p-4 rounded">
+      <h2 class="font-bold mb-2">ランキング（クリアタイム 上位 10 件）</h2>
+      <div class="flex gap-2 mb-2 text-xs">
+        <button data-rank="easy" class="rank-btn px-2 py-1 bg-blue-700 rounded">初級</button>
+        <button data-rank="medium" class="rank-btn px-2 py-1 bg-slate-700 rounded">中級</button>
+        <button data-rank="hard" class="rank-btn px-2 py-1 bg-slate-700 rounded">上級</button>
+      </div>
+      <ol id="ranking" class="text-sm space-y-1"></ol>
+    </div>
+    <div class="bg-slate-800 p-4 rounded">
+      <h2 class="font-bold mb-2">直近 50 戦記録</h2>
+      <div class="text-xs text-slate-400 mb-2">勝率 <span id="winRate">0</span>% / 全 <span id="totalGames">0</span> 戦 / 旗使用 <span id="totalFlags">0</span></div>
+      <ol id="history" class="text-sm space-y-1 max-h-64 overflow-auto"></ol>
+      <button id="clearAll" class="mt-2 text-xs text-red-400 hover:text-red-300">全記録削除</button>
+    </div>
+  </section>
+
+  <footer class="mt-6 text-xs text-slate-500">
+    自前実装・Tailwind CDN のみ・localStorage 永続化・外部送信ゼロ
+  </footer>
+</div>
+
+<script>
+const PREFIX = 'app579_minesweeper_';
+const DIFFS = {
+  easy:   {rows:9,  cols:9,  mines:10, small:false},
+  medium: {rows:16, cols:16, mines:40, small:false},
+  hard:   {rows:16, cols:30, mines:99, small:true},
+};
+
+let state = {
+  diff: 'easy', cfg: DIFFS.easy,
+  board: [], opened: [], flagged: [],
+  mines: 0, flags: 0, opened_count: 0,
+  startTs: 0, timerId: null,
+  finished: false, won: false, flagUseCount: 0,
+};
+
+let viewRank = 'easy';
+
+function el(t,c,a){const e=document.createElement(t);if(c)e.className=c;if(a)Object.assign(e,a);return e;}
+function $(id){return document.getElementById(id);}
+
+function newGame(){
+  if(state.timerId){clearInterval(state.timerId);state.timerId=null;}
+  const cfg = DIFFS[state.diff];
+  state.cfg = cfg;
+  state.mines = cfg.mines;
+  state.flags = 0;
+  state.opened_count = 0;
+  state.finished = false;
+  state.won = false;
+  state.flagUseCount = 0;
+  state.startTs = 0;
+  state.board    = Array.from({length:cfg.rows},()=>Array(cfg.cols).fill(0));
+  state.opened   = Array.from({length:cfg.rows},()=>Array(cfg.cols).fill(false));
+  state.flagged  = Array.from({length:cfg.rows},()=>Array(cfg.cols).fill(false));
+  $('status').textContent = 'READY';
+  $('status').className = 'font-bold text-blue-300';
+  $('mineCount').textContent = state.mines;
+  $('flagCount').textContent = 0;
+  $('timer').textContent = 0;
+  renderBoard();
+}
+
+function placeMines(safeR, safeC){
+  const {rows,cols,mines} = state.cfg;
+  // safe = clicked cell and adjacent
+  const safe = new Set();
+  for(let dr=-1;dr<=1;dr++)for(let dc=-1;dc<=1;dc++){
+    const r=safeR+dr,c=safeC+dc;
+    if(r>=0&&r<rows&&c>=0&&c<cols) safe.add(r*cols+c);
+  }
+  let placed=0;
+  while(placed<mines){
+    const r=Math.floor(Math.random()*rows);
+    const c=Math.floor(Math.random()*cols);
+    if(state.board[r][c]===-1) continue;
+    if(safe.has(r*cols+c)) continue;
+    state.board[r][c] = -1;
+    placed++;
+  }
+  for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
+    if(state.board[r][c]===-1) continue;
+    let n=0;
+    for(let dr=-1;dr<=1;dr++)for(let dc=-1;dc<=1;dc++){
+      const nr=r+dr,nc=c+dc;
+      if(nr<0||nr>=rows||nc<0||nc>=cols||(dr===0&&dc===0)) continue;
+      if(state.board[nr][nc]===-1) n++;
+    }
+    state.board[r][c] = n;
+  }
+}
+
+function startTimer(){
+  state.startTs = Date.now();
+  state.timerId = setInterval(()=>{
+    const sec = Math.floor((Date.now()-state.startTs)/1000);
+    $('timer').textContent = sec;
+  },200);
+}
+
+function openCell(r,c){
+  if(state.finished) return;
+  const {rows,cols} = state.cfg;
+  if(r<0||r>=rows||c<0||c>=cols) return;
+  if(state.opened[r][c]||state.flagged[r][c]) return;
+  if(state.startTs===0){
+    placeMines(r,c);
+    startTimer();
+    $('status').textContent='PLAY';
+    $('status').className='font-bold text-green-400';
+  }
+  // BFS
+  const queue=[[r,c]];
+  while(queue.length){
+    const [cr,cc] = queue.shift();
+    if(state.opened[cr][cc]||state.flagged[cr][cc]) continue;
+    state.opened[cr][cc] = true;
+    state.opened_count++;
+    if(state.board[cr][cc]===-1){
+      // hit mine
+      state.finished = true; state.won = false;
+      revealAllMines();
+      stopAndRecord();
+      renderBoard();
+      return;
+    }
+    if(state.board[cr][cc]===0){
+      for(let dr=-1;dr<=1;dr++)for(let dc=-1;dc<=1;dc++){
+        if(dr===0&&dc===0) continue;
+        const nr=cr+dr,nc=cc+dc;
+        if(nr<0||nr>=rows||nc<0||nc>=cols) continue;
+        if(!state.opened[nr][nc]&&!state.flagged[nr][nc]) queue.push([nr,nc]);
+      }
+    }
+  }
+  // win check
+  const safeTotal = rows*cols - state.cfg.mines;
+  if(state.opened_count >= safeTotal){
+    state.finished = true; state.won = true;
+    stopAndRecord();
+  }
+  renderBoard();
+}
+
+function toggleFlag(r,c){
+  if(state.finished) return;
+  if(state.opened[r][c]) return;
+  if(!state.flagged[r][c]){
+    state.flagged[r][c] = true;
+    state.flags++;
+    state.flagUseCount++;
+  }else{
+    state.flagged[r][c] = false;
+    state.flags--;
+  }
+  $('flagCount').textContent = state.flags;
+  $('mineCount').textContent = state.mines - state.flags;
+  renderBoard();
+}
+
+function revealAllMines(){
+  const {rows,cols} = state.cfg;
+  for(let r=0;r<rows;r++)for(let c=0;c<cols;c++){
+    if(state.board[r][c]===-1) state.opened[r][c]=true;
+  }
+}
+
+function stopAndRecord(){
+  if(state.timerId){clearInterval(state.timerId);state.timerId=null;}
+  const sec = Math.floor((Date.now()-state.startTs)/1000);
+  $('timer').textContent = sec;
+  if(state.won){
+    $('status').textContent='WIN!'; $('status').className='font-bold text-emerald-400';
+  }else{
+    $('status').textContent='GAME OVER'; $('status').className='font-bold text-red-400';
+  }
+  // record
+  const rec = {
+    diff: state.diff, won: state.won, time: sec,
+    flags: state.flagUseCount, ts: Date.now()
+  };
+  const hist = loadHistory();
+  hist.unshift(rec);
+  while(hist.length>50) hist.pop();
+  localStorage.setItem(PREFIX+'history', JSON.stringify(hist));
+  if(state.won){
+    const rk = loadRanking(state.diff);
+    rk.push({time:sec, flags:state.flagUseCount, ts:Date.now()});
+    rk.sort((a,b)=>a.time-b.time);
+    while(rk.length>10) rk.pop();
+    localStorage.setItem(PREFIX+'rank_'+state.diff, JSON.stringify(rk));
+  }
+  renderHistory();
+  renderRanking();
+}
+
+function renderBoard(){
+  const {rows,cols,small} = state.cfg;
+  const board = $('board');
+  board.innerHTML='';
+  for(let r=0;r<rows;r++){
+    const row = el('div','row');
+    for(let c=0;c<cols;c++){
+      const cls = ['cell'];
+      if(small) cls.push('cell-small');
+      let txt = '';
+      if(state.opened[r][c]){
+        cls.push('open');
+        if(state.board[r][c]===-1){ cls.push('mine'); txt='*'; }
+        else if(state.board[r][c]>0){ txt=state.board[r][c]; cls.push('c'+state.board[r][c]); }
+      }else if(state.flagged[r][c]){
+        cls.push('flag'); txt='F';
+      }
+      const cell = el('span', cls.join(' '));
+      cell.textContent = txt;
+      cell.addEventListener('click',(e)=>{e.preventDefault();openCell(r,c);});
+      cell.addEventListener('contextmenu',(e)=>{e.preventDefault();toggleFlag(r,c);});
+      row.appendChild(cell);
+    }
+    board.appendChild(row);
+  }
+}
+
+function loadHistory(){
+  try{ return JSON.parse(localStorage.getItem(PREFIX+'history')||'[]'); }catch(e){return [];}
+}
+function loadRanking(diff){
+  try{ return JSON.parse(localStorage.getItem(PREFIX+'rank_'+diff)||'[]'); }catch(e){return [];}
+}
+
+function renderHistory(){
+  const hist = loadHistory();
+  const ul = $('history');
+  ul.innerHTML='';
+  let wins=0, totalFlags=0;
+  hist.forEach(h=>{ if(h.won) wins++; totalFlags+=h.flags||0; });
+  $('totalGames').textContent = hist.length;
+  $('winRate').textContent = hist.length?Math.round(100*wins/hist.length):0;
+  $('totalFlags').textContent = totalFlags;
+  hist.forEach(h=>{
+    const li=el('li','flex justify-between border-b border-slate-700 pb-1');
+    const d=new Date(h.ts);
+    const ts = `${d.getMonth()+1}/${d.getDate()} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+    li.innerHTML = `<span class="${h.won?'text-emerald-400':'text-red-400'}">${h.diff} ${h.won?'WIN':'LOSE'}</span><span class="text-slate-400">${h.time}s 旗${h.flags} ${ts}</span>`;
+    ul.appendChild(li);
+  });
+}
+
+function renderRanking(){
+  const rk = loadRanking(viewRank);
+  const ol = $('ranking');
+  ol.innerHTML='';
+  if(rk.length===0){ ol.innerHTML='<li class="text-slate-500 text-xs">記録なし</li>'; return; }
+  rk.forEach((r,i)=>{
+    const li=el('li','flex justify-between border-b border-slate-700 pb-1');
+    li.innerHTML = `<span class="text-yellow-300">#${i+1}</span><span>${r.time}秒 / 旗${r.flags}</span>`;
+    ol.appendChild(li);
+  });
+}
+
+document.querySelectorAll('.diff-btn').forEach(btn=>{
+  btn.addEventListener('click',()=>{
+    state.diff = btn.dataset.diff;
+    document.querySelectorAll('.diff-btn').forEach(b=>{
+      b.classList.remove('bg-blue-600');
+      b.classList.add('bg-slate-700');
+    });
+    btn.classList.remove('bg-slate-700');
+    btn.classList.add('bg-blue-600');
+    newGame();
+  });
+});
+document.querySelectorAll('.rank-btn').forEach(btn=>{
+  btn.addEventListener('click',()=>{
+    viewRank = btn.dataset.rank;
+    document.querySelectorAll('.rank-btn').forEach(b=>{
+      b.classList.remove('bg-blue-700');
+      b.classList.add('bg-slate-700');
+    });
+    btn.classList.remove('bg-slate-700');
+    btn.classList.add('bg-blue-700');
+    renderRanking();
+  });
+});
+$('newGame').addEventListener('click',newGame);
+$('clearAll').addEventListener('click',()=>{
+  if(!confirm('全記録を削除しますか?')) return;
+  localStorage.removeItem(PREFIX+'history');
+  localStorage.removeItem(PREFIX+'rank_easy');
+  localStorage.removeItem(PREFIX+'rank_medium');
+  localStorage.removeItem(PREFIX+'rank_hard');
+  renderHistory(); renderRanking();
+});
+
+newGame();
+renderHistory();
+renderRanking();
+</script>
+</body>
+</html>
